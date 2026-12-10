@@ -39,50 +39,15 @@ export class UseCaseUpdateUsuario {
 }
 export class UseCaseBatchPermissions {
   async run(permissoes: TPermissions): Promise<string> {
-    if (!permissoes.length)
-      throw new AppError(
-        "Dados do body incorretos, adicione uma ou mais permissão.",
-        400
-      );
     const usuarioRepository = new UsuarioRepository();
-
-    const allFkUsuarios: TPermissions = (
-      await usuarioRepository.getAllFkUsuario()
-    ).map((item) => item.oid);
-
-    if (allFkUsuarios.length) {
-      await usuarioRepository.deleteAllPermissions(permissoes);
-      const permissionSave: ISavePermission[] = [];
-      allFkUsuarios.forEach((fk_usuario) => {
-        permissoes.map((permissao) => {
-          permissionSave.push({ fk_usuario, permissao });
-        });
-      });
-
-      if (permissionSave.length)
-        await usuarioRepository.insertAllPermissions(permissionSave);
-    }
-
+    await usuarioRepository.aplicarPermissoesEmLote(permissoes, true);
     return "Permissões adicionadas com sucesso.";
   }
 }
 export class UseCaseDeleteAllPermissions {
   async run(permissoes: TPermissions): Promise<string> {
-    if (!permissoes.length)
-      throw new AppError(
-        "Dados do body incorretos, adicione uma ou mais permissão.",
-        400
-      );
     const usuarioRepository = new UsuarioRepository();
-
-    const allFkUsuarios: TPermissions = (
-      await usuarioRepository.getAllFkUsuario()
-    ).map((item) => item.oid);
-
-    if (allFkUsuarios.length) {
-      await usuarioRepository.deleteAllPermissions(permissoes);
-    }
-
+    await usuarioRepository.aplicarPermissoesEmLote(permissoes, false);
     return "Permissões deletadas com sucesso.";
   }
 }

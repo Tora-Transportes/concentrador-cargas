@@ -1,6 +1,6 @@
 import { mssqlPPO } from "../../database";
 import ICalculador from "../../models/ICalculador";
-//import AppError from "../models/AppError";
+import AppError from "../../models/AppError";
 import TokenAd from "../../models/TokenAd";
 import { dateAtualMoment } from "../../Utils/formatData";
 
@@ -110,25 +110,41 @@ export class PPOCalculadorRepository implements IPPOCalculadorRepository {
     page = 1,
     pageSize = 5
   ): Promise<any | undefined> {
-    const realPage = isNaN(Number(page)) || Number(page) < 1 ? 1 : Number(page);
+    // Preservar o fallback da pagina inicial; impedir valores fracionarios
+    // ou offsets fora do intervalo inteiro utilizado pelo driver.
+    const requestedPage = Number(page);
+    const realPage = isNaN(requestedPage) || requestedPage < 1 ? 1 : requestedPage;
+    if (!Number.isSafeInteger(realPage) ||
+        !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 1000) {
+      throw new AppError("Paginação inválida", 400);
+    }
+    const offset = (realPage - 1) * pageSize;
+    if (!Number.isSafeInteger(offset) || offset > 2147483647) {
+      throw new AppError("Paginação inválida", 400);
+    }
 
-    let filtro = "";
-
-    if (isValid(query?.mes)) {
-      filtro = filtro + ` AND mes LIKE '%${query.mes}%'`;
+    // Nomes de colunas fixos. Somente valores chegam por bindings.
+    const clauses: string[] = [];
+    const bindings: string[] = [];
+    const columns = ["mes", "ano", "tipo"] as const;
+    for (const column of columns) {
+      const value = query?.[column];
+      if (!isValid(value)) continue;
+      if (typeof value !== "string" &&
+          (typeof value !== "number" || !Number.isFinite(value))) {
+        throw new AppError("Filtro de relatório inválido", 400);
+      }
+      clauses.push(` AND ${column} LIKE ?`);
+      bindings.push(`%${value}%`);
     }
-    if (isValid(query?.ano)) {
-      filtro = filtro + ` AND ano LIKE '%${query.ano}%'`;
-    }
-    if (isValid(query?.tipo)) {
-      filtro = filtro + ` AND tipo LIKE '%${query.tipo}%'`;
-    }
+    const filtro = clauses.join("");
 
     const total = await mssqlPPO.raw(
       `SELECT COUNT(0) as total FROM ppo_calculador_controle
        WHERE 1=1
        ${filtro}
-      `
+      `,
+      [...bindings]
     );
 
     const sql = `
@@ -136,10 +152,10 @@ export class PPOCalculadorRepository implements IPPOCalculadorRepository {
     WHERE 1=1
     ${filtro}
     ORDER BY id DESC
-    OFFSET ${(realPage - 1) * pageSize} ROWS
-    FETCH NEXT  ${pageSize} ROWS ONLY
+    OFFSET ? ROWS
+    FETCH NEXT ? ROWS ONLY
     `;
-    const results = await mssqlPPO.raw(sql);
+    const results = await mssqlPPO.raw(sql, [...bindings, offset, pageSize]);
     const totalRegisters = Number(total[0]["total"]) || 0;
 
     return {

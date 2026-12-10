@@ -1,4 +1,5 @@
 import { mssqlPPO } from "../../database";
+import AppError from "../../models/AppError";
 
 interface IPPOEventosRelatoriosRepository {
   relatorioAprovacoes(
@@ -30,42 +31,80 @@ const isValid = (value: string | null | undefined) =>
 export class PPOEventosRelatoriosRepository
   implements IPPOEventosRelatoriosRepository
 {
+  private filtrosRelatorio(query: Record<string, any>, eventos: boolean, excel: boolean) {
+    const clauses: string[] = [];
+    const bindings: (string | number)[] = [];
+    const text = (column: string, value: unknown, like: boolean) => {
+      if (!isValid(value as any)) return;
+      if (typeof value !== "string" &&
+          (typeof value !== "number" || !Number.isSafeInteger(value))) {
+        throw new AppError("Filtro de relatorio invalido", 400);
+      }
+      clauses.push(` AND ${column} ${like ? "LIKE" : "="} ?`);
+      bindings.push(like ? `%${value}%` : String(value));
+    };
+    const integer = (column: string, value: unknown, min: number, max: number) => {
+      if (!isValid(value as any)) return;
+      if ((typeof value !== "string" && typeof value !== "number") ||
+          !/^\d+$/.test(String(value)) || !Number.isSafeInteger(Number(value)) ||
+          Number(value) < min || Number(value) > max) {
+        throw new AppError("Filtro numerico invalido", 400);
+      }
+      clauses.push(` AND ${column} = ?`);
+      bindings.push(Number(value));
+    };
+    const columns = eventos
+      ? ["id_pacote", "cod_evento", "id_rastreador", "placa", "cpf", "matricula", "cidade"]
+      : ["cpf", "matricula", "nome"];
+    for (const column of columns) text(column, query?.[column], true);
+    if (eventos) text("uf", query?.uf, false);
+    else {
+      integer("status_aprovacao", query?.status_aprovacao, 0, 4);
+      integer("aprovado", query?.aprovado, 0, 1);
+    }
+    let mes = query?.mes;
+    let ano = query?.ano;
+    if (excel) {
+      if (isValid(query?.date_excel_inicio) || isValid(query?.date_excel_fim)) {
+        mes = query?.date_excel_inicio;
+        ano = query?.date_excel_fim;
+      }
+      if (!isValid(mes) || !isValid(ano)) {
+        throw new AppError("Competencia da exportacao obrigatoria", 400);
+      }
+    }
+    integer("MONTH(created_at)", mes, 1, 12);
+    integer("YEAR(created_at)", ano, 1, 9999);
+    return { filtro: clauses.join(""), bindings };
+  }
+
+  private paginacao(page: number, pageSize: number, excel: boolean) {
+    const realPage = isNaN(Number(page)) || Number(page) < 1 ? 1 : Number(page);
+    const limit = excel ? 1200000 : 1000;
+    if (!Number.isSafeInteger(realPage) || !Number.isSafeInteger(pageSize) ||
+        pageSize < 1 || pageSize > limit) {
+      throw new AppError("Paginacao invalida", 400);
+    }
+    const offset = (realPage - 1) * pageSize;
+    if (!Number.isSafeInteger(offset) || offset > 2147483647) {
+      throw new AppError("Offset invalido", 400);
+    }
+    return { realPage, offset };
+  }
+
   async relatorioAprovacoes(
     query: Record<string, any>,
     page = 1,
     pageSize = 5
   ): Promise<any | undefined> {
-    const realPage = isNaN(Number(page)) || Number(page) < 1 ? 1 : Number(page);
-
-    let filtro = "";
-
-    if (isValid(query?.cpf)) {
-      filtro = filtro + ` AND cpf LIKE '%${query.cpf}%'`;
-    }
-    if (isValid(query?.matricula)) {
-      filtro = filtro + ` AND matricula LIKE '%${query.matricula}%'`;
-    }
-    if (isValid(query?.nome)) {
-      filtro = filtro + ` AND nome LIKE '%${query.nome}%'`;
-    }
-    if (isValid(query?.status_aprovacao)) {
-      filtro = filtro + ` AND status_aprovacao = ${query.status_aprovacao}`;
-    }
-    if (isValid(query?.aprovado)) {
-      filtro = filtro + ` AND aprovado = ${query.aprovado}`;
-    }
-    if (isValid(query?.mes)) {
-      filtro = filtro + ` AND  MONTH(created_at) = ${query.mes}`;
-    }
-    if (isValid(query?.ano)) {
-      filtro = filtro + ` AND YEAR(created_at) = ${query.ano}`;
-    }
+    const { realPage, offset } = this.paginacao(page, pageSize, false);
+    const { filtro, bindings } = this.filtrosRelatorio(query, false, false);
 
     const total = await mssqlPPO.raw(
       `SELECT COUNT(0) as total FROM dbo.ppo_sascar_eventos_aprovacao
          WHERE 1=1
          ${filtro}
-        `
+        `, bindings
     );
 
     const sql = `    
@@ -76,10 +115,10 @@ export class PPOEventosRelatoriosRepository
     WHERE 1=1
     ${filtro}
     ORDER BY id ASC
-    OFFSET ${(realPage - 1) * pageSize} ROWS
-    FETCH NEXT  ${pageSize} ROWS ONLY
+    OFFSET ? ROWS
+    FETCH NEXT  ? ROWS ONLY
     `;
-    const results = await mssqlPPO.raw(sql);
+    const results = await mssqlPPO.raw(sql, [...bindings, offset, pageSize]);
     const totalRegisters = Number(total[0]["total"]) || 0;
 
     return {
@@ -94,29 +133,8 @@ export class PPOEventosRelatoriosRepository
     query: Record<string, any>,
     pageSize = 5
   ): Promise<any | undefined> {
-    let filtro = "";
-
-    if (isValid(query?.cpf)) {
-      filtro = filtro + ` AND cpf LIKE '%${query.cpf}%'`;
-    }
-    if (isValid(query?.matricula)) {
-      filtro = filtro + ` AND matricula LIKE '%${query.matricula}%'`;
-    }
-    if (isValid(query?.nome)) {
-      filtro = filtro + ` AND nome LIKE '%${query.nome}%'`;
-    }
-    if (isValid(query?.status_aprovacao)) {
-      filtro = filtro + ` AND status_aprovacao = ${query.status_aprovacao}`;
-    }
-    if (isValid(query?.aprovado)) {
-      filtro = filtro + ` AND aprovado = ${query.aprovado}`;
-    }
-    if (isValid(query?.mes)) {
-      filtro = filtro + ` AND  MONTH(created_at) = ${query.mes}`;
-    }
-    if (isValid(query?.ano)) {
-      filtro = filtro + ` AND YEAR(created_at) = ${query.ano}`;
-    }
+    this.paginacao(1, pageSize, true);
+    const { filtro, bindings } = this.filtrosRelatorio(query, false, true);
 
     const results = mssqlPPO.raw(`
     select 
@@ -152,8 +170,8 @@ export class PPOEventosRelatoriosRepository
     ${filtro}
     ORDER BY id ASC
     OFFSET 0 ROWS
-    FETCH NEXT  ${pageSize} ROWS ONLY
-    `);
+    FETCH NEXT  ? ROWS ONLY
+    `, [...bindings, pageSize]);
 
     const rows = await results;
     return {
@@ -166,46 +184,14 @@ export class PPOEventosRelatoriosRepository
     page = 1,
     pageSize = 5
   ): Promise<any | undefined> {
-    const realPage = isNaN(Number(page)) || Number(page) < 1 ? 1 : Number(page);
-
-    let filtro = "";
-
-    if (isValid(query?.id_pacote)) {
-      filtro = filtro + ` AND id_pacote LIKE '%${query.id_pacote}%'`;
-    }
-    if (isValid(query?.cod_evento)) {
-      filtro = filtro + ` AND cod_evento LIKE '%${query.cod_evento}%'`;
-    }
-    if (isValid(query?.id_rastreador)) {
-      filtro = filtro + ` AND id_rastreador LIKE '%${query.id_rastreador}%'`;
-    }
-    if (isValid(query?.placa)) {
-      filtro = filtro + ` AND placa LIKE '%${query.placa}%'`;
-    }
-    if (isValid(query?.cpf)) {
-      filtro = filtro + ` AND cpf LIKE '%${query.cpf}%'`;
-    }
-    if (isValid(query?.matricula)) {
-      filtro = filtro + ` AND matricula LIKE '%${query.matricula}%'`;
-    }
-    if (isValid(query?.cidade)) {
-      filtro = filtro + ` AND cidade LIKE '%${query.cidade}%'`;
-    }
-    if (isValid(query?.uf)) {
-      filtro = filtro + ` AND uf = '${query.uf}'`;
-    }
-    if (isValid(query?.mes)) {
-      filtro = filtro + ` AND  MONTH(created_at) = ${query.mes}`;
-    }
-    if (isValid(query?.ano)) {
-      filtro = filtro + ` AND YEAR(created_at) = ${query.ano}`;
-    }
+    const { realPage, offset } = this.paginacao(page, pageSize, false);
+    const { filtro, bindings } = this.filtrosRelatorio(query, true, false);
 
     const total = await mssqlPPO.raw(
       `SELECT COUNT(0) as total FROM [dbo].[ppo_sascar_eventos] WITH(NOLOCK)
          WHERE 1=1
          ${filtro}
-        `
+        `, bindings
     );
 
     const sql = `    
@@ -216,10 +202,10 @@ export class PPOEventosRelatoriosRepository
     WHERE 1=1
     ${filtro}
     ORDER BY id ASC
-    OFFSET ${(realPage - 1) * pageSize} ROWS
-    FETCH NEXT  ${pageSize} ROWS ONLY
+    OFFSET ? ROWS
+    FETCH NEXT  ? ROWS ONLY
     `;
-    const results = await mssqlPPO.raw(sql);
+    const results = await mssqlPPO.raw(sql, [...bindings, offset, pageSize]);
     const totalRegisters = Number(total[0]["total"]) || 0;
 
     return {
@@ -234,44 +220,8 @@ export class PPOEventosRelatoriosRepository
     query: Record<string, any>,
     pageSize = 5
   ): Promise<any | undefined> {
-    let filtro = "";
-
-    if (isValid(query?.id_pacote)) {
-      filtro = filtro + ` AND id_pacote LIKE '%${query.id_pacote}%'`;
-    }
-    if (isValid(query?.cod_evento)) {
-      filtro = filtro + ` AND cod_evento LIKE '%${query.cod_evento}%'`;
-    }
-    if (isValid(query?.id_rastreador)) {
-      filtro = filtro + ` AND id_rastreador LIKE '%${query.id_rastreador}%'`;
-    }
-    if (isValid(query?.placa)) {
-      filtro = filtro + ` AND placa LIKE '%${query.placa}%'`;
-    }
-    if (isValid(query?.cpf)) {
-      filtro = filtro + ` AND cpf LIKE '%${query.cpf}%'`;
-    }
-    if (isValid(query?.matricula)) {
-      filtro = filtro + ` AND matricula LIKE '%${query.matricula}%'`;
-    }
-    if (isValid(query?.cidade)) {
-      filtro = filtro + ` AND cidade LIKE '%${query.cidade}%'`;
-    }
-    if (isValid(query?.uf)) {
-      filtro = filtro + ` AND uf = '${query.uf}'`;
-    }
-    if (isValid(query?.mes)) {
-      filtro = filtro + ` AND  MONTH(created_at) = ${query.mes}`;
-    }
-    if (isValid(query?.ano)) {
-      filtro = filtro + ` AND YEAR(created_at) = ${query.ano}`;
-    }
-    if (isValid(query?.date_excel_inicio)) {
-      filtro = filtro + ` AND  MONTH(created_at) = ${query.date_excel_inicio}`;
-    }
-    if (isValid(query?.date_excel_fim)) {
-      filtro = filtro + ` AND YEAR(created_at) = ${query.date_excel_fim}`;
-    }
+    this.paginacao(1, pageSize, true);
+    const { filtro, bindings } = this.filtrosRelatorio(query, true, true);
 
     const results = mssqlPPO.raw(`
     select 
@@ -294,8 +244,8 @@ export class PPOEventosRelatoriosRepository
     ${filtro}
     ORDER BY id ASC
     OFFSET 0 ROWS
-    FETCH NEXT  ${pageSize} ROWS ONLY
-    `);
+    FETCH NEXT  ? ROWS ONLY
+    `, [...bindings, pageSize]);
 
     const rows = await results;
     return {

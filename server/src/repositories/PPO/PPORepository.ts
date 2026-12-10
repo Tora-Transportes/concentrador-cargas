@@ -71,40 +71,42 @@ export class PPORepository implements IPPORepository {
 
     const sqlSelect = `
       SELECT TOP 1 * FROM dbo.ppo_resultado
-      WHERE mes_avaliacao = '${mes}'
-        AND ano_avaliacao = '${ano}'
-        AND cpf = '${cpf}';
+      WHERE mes_avaliacao = ?
+        AND ano_avaliacao = ?
+        AND cpf = ?;
     `;
 
     const sqlUpdate = `
       UPDATE dbo.ppo_resultado
       SET ativo = 0
-      WHERE mes_avaliacao = '${mes}'
-        AND ano_avaliacao = '${ano}'
-        AND cpf = '${cpf}';
+      WHERE mes_avaliacao = ?
+        AND ano_avaliacao = ?
+        AND cpf = ?;
     `;
 
     const sqlDelete = `
     DELETE FROM dbo.ppo_resultado
-    WHERE mes_avaliacao = '${mes}'
-      AND ano_avaliacao = '${ano}'
-      AND cpf = '${cpf}';
+    WHERE mes_avaliacao = ?
+      AND ano_avaliacao = ?
+      AND cpf = ?;
   `;
 
     const sqlDeleteAutentique = `
       delete from dbo.controle
-      WHERE mes = '${mes}'
-        AND ano = '${ano}'
-        AND cpf = '${cpf.replace(".", "").replace(".", "").replace("-", "")}';
+      WHERE mes = ?
+        AND ano = ?
+        AND cpf = ?;
     `;
 
-    const transaction = await mssqlPPO.transaction();
-    try {
-      const result = await transaction.raw(sqlSelect);
+    const bindings = [mes, ano, cpf];
+    const cpfAutentique = cpf.replace(".", "").replace(".", "").replace("-", "");
+
+    // O Knex controla o commit/rollback apenas da transacao PPO.
+    await mssqlPPO.transaction(async (transaction) => {
+      const result = await transaction.raw(sqlSelect, bindings);
       const registro = result[0];
 
       if (!registro) {
-        await transaction.rollback();
         throw new Error("Registro não encontrado para o CPF informado.");
       }
 
@@ -112,9 +114,9 @@ export class PPORepository implements IPPORepository {
       const now = new Date();
 
       if (tipo_ppo == 2) {
-        await transaction.raw(sqlDelete);
+        await transaction.raw(sqlDelete, bindings);
       } else {
-        await transaction.raw(sqlUpdate);
+        await transaction.raw(sqlUpdate, bindings);
       }
 
       await transaction("ppo_rastreamento").insert({
@@ -127,15 +129,14 @@ export class PPORepository implements IPPORepository {
         created_at: now,
         observacao: observacao,
       });
-      await transaction.commit();
-      await mssqlAutentique.raw(sqlDeleteAutentique);
+    });
 
-      return { success: true };
-    } catch (error) {
-      await transaction.rollback();
-      console.error("Erro ao desativar PPO e registrar rastreamento:", error);
-      throw error;
-    }
+    // A transacao PPO ja terminou. Uma falha nesta segunda base
+    // nao pode ser revertida pelo rollback da transacao anterior.
+    // A consistencia entre as bases exige uma etapa propria.
+    await mssqlAutentique.raw(sqlDeleteAutentique, [mes, ano, cpfAutentique]);
+
+    return { success: true };
   }
 
   async exporta_protheus(
@@ -145,11 +146,19 @@ export class PPORepository implements IPPORepository {
     grupo_id: string
   ): Promise<any | undefined> {
     let filtro = "";
+    const filtros: (string | number)[] = [];
     if (cpf != "undefined") {
-      filtro = filtro + ` AND r.cpf = '${cpf}' `;
+      filtro = filtro + ` AND r.cpf = ? `;
+      filtros.push(cpf);
     }
     if (grupo_id != "undefined") {
-      filtro = filtro + ` AND g.id = ${grupo_id} `;
+      const grupoId = Number(grupo_id);
+      if (typeof grupo_id !== "string" || !/^\d+$/.test(grupo_id) ||
+          !Number.isSafeInteger(grupoId) || grupoId < 1 || grupoId > 2147483647) {
+        throw new AppError("Grupo PPO inválido", 400);
+      }
+      filtro = filtro + ` AND g.id = ? `;
+      filtros.push(grupoId);
     }
 
     const sql = `
@@ -170,8 +179,8 @@ export class PPORepository implements IPPORepository {
       INNER JOIN dbo.ppo_grupos g on g.id=pg.grupo_id
       INNER JOIN dbo.ppo_parametros p on p.id = pg.parametro_id
       WHERE apto = 1
-      AND r.mes_avaliacao = '${mes}'
-      AND r.ano_avaliacao = '${ano}'
+      AND r.mes_avaliacao = ?
+      AND r.ano_avaliacao = ?
       AND r.ativo = 1
       ${filtro}
       GROUP BY r.matricula,g.cod_filial,p.cod_verba
@@ -186,14 +195,14 @@ export class PPORepository implements IPPORepository {
     INNER JOIN dbo.ppo_grupos g on g.id=pg.grupo_id
     INNER JOIN dbo.ppo_parametros p on p.id = pg.parametro_id
     WHERE ppo_cancelado = 1
-    AND mes_avaliacao = '${mes}'
-    AND ano_avaliacao = '${ano}'
+    AND mes_avaliacao = ?
+    AND ano_avaliacao = ?
     AND r.ativo = 1
     ${filtro}
     GROUP BY r.matricula,g.cod_filial,p.cod_verba
     ) X
   `;
-    const exporta = await mssqlPPO.raw(sql);
+    const exporta = await mssqlPPO.raw(sql, [mes, ano, ...filtros, mes, ano, ...filtros]);
 
     return exporta;
   }
@@ -211,10 +220,10 @@ export class PPORepository implements IPPORepository {
           ,periodo_inicial
           ,periodo_final 
           from ppo_rank_avaliacao_fleet
-    where cpf = '${cpf}' 
-    AND periodo_inicial BETWEEN '${data_ini}' AND '${data_fim}'
-    AND periodo_final BETWEEN '${data_ini}' AND '${data_fim}'
-    `);
+    where cpf = ? 
+    AND periodo_inicial BETWEEN ? AND ?
+    AND periodo_final BETWEEN ? AND ?
+    `, [cpf, data_ini, data_fim, data_ini, data_fim]);
   }
   async distancia(
     cpf: string,
@@ -230,12 +239,12 @@ export class PPORepository implements IPPORepository {
     FROM
         [dbo].[ppo_distancia_percorrida_fleet]
     WHERE
-        motorista LIKE '%${cpf}%'
-        AND data_ini BETWEEN '${data_ini}' AND '${data_fim}'
-        AND data_fim BETWEEN '${data_ini}' AND '${data_fim}'
+        motorista LIKE ?
+        AND data_ini BETWEEN ? AND ?
+        AND data_fim BETWEEN ? AND ?
     ORDER BY
     veiculo;
-    `);
+    `, [`%${cpf}%`, data_ini, data_fim, data_ini, data_fim]);
     return distancia;
   }
   async infracoes(
@@ -249,8 +258,8 @@ export class PPORepository implements IPPORepository {
       ,RA_CIC as cpf
       ,RTRIM(LTRIM(RA_MAT)) as matricula
       FROM dbo.VW_DADO_MOTORISTA_PPO
-      WHERE RA_CIC = '${cpf}'
-    `);
+      WHERE RA_CIC = ?
+    `, [cpf]);
     if (dados_motorista.length == 0) {
       return [];
     } else {
@@ -265,14 +274,18 @@ export class PPORepository implements IPPORepository {
       tipo_evento
       FROM [dbo].[ppo_sascar_velocidade]
       WHERE velocidadekmh > '87.0' 
-      AND CONVERT(date,data,105) BETWEEN '${data_ini}' AND '${data_fim}'
+      AND CONVERT(date,data,105) BETWEEN ? AND ?
       AND motorista <> 'Sem Motorista'
-      AND SUBSTRING(motorista, 1, CHARINDEX('-', motorista + '-') - 1) LIKE '%${dados_motorista[0]["nome"]}%'
+      AND SUBSTRING(motorista, 1, CHARINDEX('-', motorista + '-') - 1) LIKE ?
       AND SUBSTRING(motorista, CHARINDEX('-', motorista) + 2, 
                   CASE WHEN CHARINDEX('-', motorista) > 0 THEN LEN(motorista) - CHARINDEX('-', motorista) 
-                       ELSE LEN(motorista) END) LIKE '%${dados_motorista[0]["matricula"]}%'
+                       ELSE LEN(motorista) END) LIKE ?
       `;
-      const infracoes = await mssqlPPO.raw(sql);
+      const infracoes = await mssqlPPO.raw(sql, [
+        data_ini, data_fim,
+        `%${dados_motorista[0]["nome"]}%`,
+        `%${dados_motorista[0]["matricula"]}%`,
+      ]);
       return infracoes;
     }
   }
@@ -290,8 +303,8 @@ export class PPORepository implements IPPORepository {
         ,[JornadaDiaria] as jornada_diaria
         ,[Interjornada] as interjornada
       FROM [dbo].[ppo_interjornada]
-      WHERE Data BETWEEN '${data_ini}' AND '${data_fim}'
-      AND cpf LIKE '%${cpf}%'`);
+      WHERE Data BETWEEN ? AND ?
+      AND cpf LIKE ?`, [data_ini, data_fim, `%${cpf}%`]);
     return interjornadas;
   }
 
@@ -331,31 +344,58 @@ export class PPORepository implements IPPORepository {
 
   async demonstrativos(filter: Record<string, any>): Promise<any | undefined> {
     let clausula = "";
-    let app_erro = true;
-
-    for (const i in filter) {
-      if (i == "app_erro") {
-        app_erro = false;
-        break;
+    const bindings: (string | number)[] = [];
+    const allowed = ["cpf", "mes_avaliacao", "ano_avaliacao", "assinado", "permissoes", "app_erro"];
+    for (const key of Object.keys(filter)) {
+      if (!allowed.includes(key)) {
+        throw new AppError("Filtro de demonstrativo invalido", 400);
       }
-      if (filter[i] !== undefined && filter[i] !== null) {
-        if (i != "assinado" && i != "permissoes") {
-          clausula = clausula + ` AND r.${i} LIKE '%${filter[i]}%'`;
-        } else if (i == "permissoes") {
-          const position = filter[i].search("TODAS"); // se tiver essa permissão anula Filtro
-          if (position == -1) {
-            clausula = clausula + ` AND g.filial IN(${filter[i]})`;
-          }
-        } else {
-          if (filter[i] != "undefined" || filter[i] != "") {
-            if (filter[i] == "1") {
-              clausula = clausula + "AND c.file_link_signed IS NOT NULL";
-            } else {
-              clausula = clausula + "AND c.file_link_signed IS NULL";
-            }
-          }
-        }
+    }
+    // O marcador legado suprime somente o erro por ausencia de dados.
+    const app_erro = !Object.prototype.hasOwnProperty.call(filter, "app_erro");
+    for (const column of ["cpf", "mes_avaliacao", "ano_avaliacao"]) {
+      const value = filter[column];
+      if (value === undefined || value === null) continue;
+      if (typeof value !== "string" &&
+          (typeof value !== "number" || !Number.isFinite(value))) {
+        throw new AppError("Filtro de demonstrativo invalido", 400);
       }
+      clausula += ` AND r.${column} LIKE ?`;
+      bindings.push(`%${value}%`);
+    }
+    const signed = filter.assinado;
+    if (isValid(signed)) {
+      if (signed === "1" || signed === 1) {
+        clausula += " AND c.file_link_signed IS NOT NULL";
+      } else if (signed === "0" || signed === 0) {
+        clausula += " AND c.file_link_signed IS NULL";
+      } else {
+        throw new AppError("Filtro de assinatura invalido", 400);
+      }
+    }
+    // Compatibilidade com a lista legada de filiais entre aspas.
+    // Nao constitui autorizacao: a origem da lista ainda e o cliente.
+    const raw = filter.permissoes;
+    if (typeof raw !== "string" || raw.length > 65536 ||
+        !/^\s*'(?:[^'\r\n]|'')+'\s*(?:,\s*'(?:[^'\r\n]|'')+'\s*)*$/.test(raw)) {
+      throw new AppError("Lista de filiais invalida ou ausente", 400);
+    }
+    const filiais: string[] = [];
+    const pattern = /'((?:[^'\r\n]|'')+)'/g;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(raw)) !== null) {
+      const filial = match[1].replace(/''/g, "'");
+      if (!filial.trim() || filial.length > 255) {
+        throw new AppError("Filial invalida", 400);
+      }
+      if (!filiais.includes(filial)) filiais.push(filial);
+    }
+    if (!filiais.length || filiais.length > 1000) {
+      throw new AppError("Lista de filiais invalida", 400);
+    }
+    if (!filiais.includes("TODAS")) {
+      clausula += ` AND g.filial IN(${filiais.map(() => "?").join(",")})`;
+      bindings.push(...filiais);
     }
 
     const query = ` 
@@ -383,7 +423,7 @@ export class PPORepository implements IPPORepository {
     ${clausula}
   `;
 
-    const data = await mssqlPPO.raw(query);
+    const data = await mssqlPPO.raw(query, bindings);
 
     if (data.length == 0 && app_erro) {
       throw new AppError("Sem dados de demonstrativo", 400);
@@ -409,23 +449,23 @@ export class PPORepository implements IPPORepository {
     INNER JOIN dbo.ppo_parametros_grupo pg ON pg.id = r.parametro_grupo_id
     INNER JOIN dbo.ppo_grupos g ON g.id = pg.grupo_id
     INNER JOIN dbo.ppo_parametros p ON p.id = pg.parametro_id
-    WHERE  r.cpf = '${cpf}'
-    AND r.mes_avaliacao = '${mes}'
-    AND r.ano_avaliacao = '${ano}'
+    WHERE  r.cpf = ?
+    AND r.mes_avaliacao = ?
+    AND r.ano_avaliacao = ?
     AND r.ativo = 1
     GROUP BY 
     r.cpf,r.matricula,g.nome, g.empresa, r.mes_avaliacao,
     r.ano_avaliacao;
-    `);
+    `, [cpf, mes, ano]);
 
     const total = await mssqlPPO.raw(`
       SELECT 'R$ '+CONVERT(VARCHAR, CAST(SUM(CAST(premio as float)) AS MONEY), 1) as valor FROM dbo.ppo_resultado
-      WHERE cpf = '${cpf}'
+      WHERE cpf = ?
       AND apto = 1
       AND ativo = 1
-      AND mes_avaliacao = '${mes}'
-      AND ano_avaliacao = '${ano}'
-      `);
+      AND mes_avaliacao = ?
+      AND ano_avaliacao = ?
+      `, [cpf, mes, ano]);
     const valores = await mssqlPPO.raw(` 
         WITH RankedData AS (
             SELECT 
@@ -456,9 +496,9 @@ export class PPORepository implements IPPORepository {
             FROM dbo.ppo_resultado r
             INNER JOIN dbo.ppo_parametros_grupo pg ON pg.id = r.parametro_grupo_id
             INNER JOIN dbo.ppo_parametros p ON p.id = pg.parametro_id
-            WHERE r.cpf = '${cpf}'
-            AND r.mes_avaliacao = '${mes}'
-            AND r.ano_avaliacao = '${ano}'
+            WHERE r.cpf = ?
+            AND r.mes_avaliacao = ?
+            AND r.ano_avaliacao = ?
             AND r.ativo = 1
         )
         SELECT DISTINCT
@@ -472,7 +512,7 @@ export class PPORepository implements IPPORepository {
         FROM RankedData
         WHERE row_num = 1 
         AND (ADICIONAL = 1 OR apto = 1 OR ADICIONAL_AVAL = 1 OR ADICIONAL_KM = 1);
-    `);
+    `, [cpf, mes, ano]);
 
     const dados_motorista = await mssqlPPO.raw(` 
     SELECT DISTINCT 
@@ -506,11 +546,11 @@ JOIN
     dbo.ppo_parametros p ON p.id = pg.parametro_id
 INNER JOIN
     dbo.ppo_grupos pgr ON pgr.id = pg.grupo_id
-    WHERE r.cpf = '${cpf}'
-    AND r.mes_avaliacao = '${mes}'
-    AND r.ano_avaliacao = '${ano}'
+    WHERE r.cpf = ?
+    AND r.mes_avaliacao = ?
+    AND r.ano_avaliacao = ?
     AND r.ativo = 1
-  `);
+  `, [cpf, mes, ano]);
     if (dados_motorista.length == 0) {
       throw new AppError("Sem dados para gerar demonstrativo", 400);
     }
@@ -530,6 +570,94 @@ INNER JOIN
     };
   }
 
+  private filtrosMotoristas(query: Record<string, any>, excel: boolean) {
+    let filtro = "";
+    let filtroTot = "";
+    const bindings: string[] = [];
+    const bindingsTot: string[] = [];
+    let ativo: string | undefined;
+    const add = (column: string, totalColumn: string, exact: boolean) => {
+      const value = query?.[column];
+      if (!isValid(value)) return;
+      if (typeof value !== "string" &&
+          (typeof value !== "number" || !Number.isFinite(value))) {
+        throw new AppError("Filtro de motorista invalido", 400);
+      }
+      const text = String(value);
+      if (column === "ativo" && !/^[01]$/.test(text)) {
+        throw new AppError("Filtro ativo invalido", 400);
+      }
+      if (column === "tipo" && !/^[12]$/.test(text)) {
+        throw new AppError("Filtro tipo invalido", 400);
+      }
+      if (column === "ativo") ativo = text;
+      const op = exact ? " = ?" : " LIKE ?";
+      const binding = exact ? text : `%${text}%`;
+      filtro += ` AND ${column}${op}`;
+      bindings.push(binding);
+      if (!excel) {
+        filtroTot += ` AND ${totalColumn}${op}`;
+        bindingsTot.push(binding);
+      }
+    };
+    add("cpf", "r.cpf", false);
+    if (!excel) {
+      add("ativo", "r.ativo", true);
+      add("tipo", "r.tipo", true);
+    }
+    add("matricula", "r.matricula", false);
+    add("nome_motorista", "r.nome_motorista", false);
+    add("mes_avaliacao", "r.mes_avaliacao", false);
+    add("ano_avaliacao", "r.ano_avaliacao", false);
+    add("ppo_cancelado", "r.ppo_cancelado", false);
+    if (excel) {
+      add("ativo", "r.ativo", true);
+      add("tipo", "r.tipo", true);
+    } else {
+      add("grupo", "g.nome", false);
+    }
+    const raw = query?.permissoes;
+    if (typeof raw !== "string" || raw.length > 65536 ||
+        !/^\s*'(?:[^'\r\n]|'')+'\s*(?:,\s*'(?:[^'\r\n]|'')+'\s*)*$/.test(raw)) {
+      throw new AppError("Lista de filiais invalida ou ausente", 400);
+    }
+    const filiais: string[] = [];
+    const pattern = /'((?:[^'\r\n]|'')+)'/g;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(raw)) !== null) {
+      const filial = match[1].replace(/''/g, "'");
+      if (!filial.trim() || filial.length > 255) throw new AppError("Filial invalida", 400);
+      if (!filiais.includes(filial)) filiais.push(filial);
+    }
+    if (!filiais.length || filiais.length > 1000) throw new AppError("Lista de filiais invalida", 400);
+    // Preserva o alcance legado. Nao constitui autorizacao do usuario.
+    if (!filiais.includes("TODAS")) {
+      const placeholders = filiais.map(() => "?").join(",");
+      if (excel) {
+        filtro += ` AND filial IN (${placeholders})`;
+        bindings.push(...filiais);
+      } else {
+        filtroTot += ` AND g.filial IN (${placeholders})`;
+        bindingsTot.push(...filiais);
+      }
+    }
+    return { filtro, filtroTot, bindings, bindingsTot, ativo };
+  }
+
+  private competenciaMotoristas(mes: any, ano: any, excel: boolean): [string, string] {
+    // A listagem admite filtros de competencia vazios no frontend legado.
+    // Mantem a conversao textual anterior para ausencias, sem concatenar SQL.
+    const valid = (v: any, pattern: RegExp) =>
+      (typeof v === "string" || typeof v === "number") && pattern.test(String(v));
+    if ((excel || isValid(mes)) && !valid(mes, /^(0?[1-9]|1[0-2])$/)) {
+      throw new AppError("Mes do relatorio invalido", 400);
+    }
+    if ((excel || isValid(ano)) && (!valid(ano, /^[0-9]{4}$/) || Number(ano) < 1)) {
+      throw new AppError("Ano do relatorio invalido", 400);
+    }
+    return [String(mes), String(ano)];
+  }
+
   async relatorio_motoristas(
     query: Record<string, any>,
     page = 1,
@@ -537,59 +665,17 @@ INNER JOIN
   ): Promise<any | undefined> {
     const realPage = isNaN(Number(page)) || Number(page) < 1 ? 1 : Number(page);
 
-    let filtro = "";
-    let filtroTot = "";
-    let ativoQuery = "";
-    let ativoQueryAs = "";
-
-    if (isValid(query?.cpf)) {
-      filtro = filtro + ` AND cpf LIKE '%${query.cpf}%'`;
-      filtroTot = filtroTot + ` AND r.cpf LIKE '%${query.cpf}%'`;
+    const offset = (realPage - 1) * pageSize;
+    if (!Number.isSafeInteger(realPage) || !Number.isSafeInteger(pageSize) ||
+        pageSize < 1 || pageSize > 1000 || !Number.isSafeInteger(offset) ||
+        offset < 0 || offset > 2147483647) {
+      throw new AppError("Paginacao de motoristas invalida", 400);
     }
-    if (isValid(query?.ativo)) {
-      filtro = filtro + ` AND ativo = '${query.ativo}'`;
-      filtroTot = filtroTot + ` AND r.ativo = '${query.ativo}'`;
-      ativoQuery = ` AND ativo = '${query.ativo}'`;
-      ativoQueryAs = ` AND r.ativo = '${query.ativo}'`;
-    }
-    if (isValid(query?.tipo)) {
-      filtro = filtro + ` AND tipo = '${query.tipo}'`;
-      filtroTot = filtroTot + ` AND r.tipo = '${query.tipo}'`;
-    }
-    if (isValid(query?.matricula)) {
-      filtro = filtro + ` AND matricula LIKE '%${query.matricula}%'`;
-      filtroTot = filtroTot + ` AND r.matricula LIKE '%${query.matricula}%'`;
-    }
-    if (isValid(query?.nome_motorista)) {
-      filtro = filtro + ` AND nome_motorista LIKE '%${query.nome_motorista}%'`;
-      filtroTot =
-        filtroTot + ` AND r.nome_motorista LIKE '%${query.nome_motorista}%'`;
-    }
-    if (isValid(query?.mes_avaliacao)) {
-      filtro = filtro + ` AND mes_avaliacao LIKE '%${query.mes_avaliacao}%'`;
-      filtroTot =
-        filtroTot + ` AND r.mes_avaliacao LIKE '%${query.mes_avaliacao}%'`;
-    }
-    if (isValid(query?.ano_avaliacao)) {
-      filtro = filtro + ` AND ano_avaliacao LIKE '%${query.ano_avaliacao}%'`;
-      filtroTot =
-        filtroTot + ` AND r.ano_avaliacao LIKE '%${query.ano_avaliacao}%'`;
-    }
-    if (isValid(query?.ppo_cancelado)) {
-      filtro = filtro + ` AND ppo_cancelado LIKE '%${query.ppo_cancelado}%'`;
-      filtroTot =
-        filtroTot + ` AND r.ppo_cancelado LIKE '%${query.ppo_cancelado}%'`;
-    }
-    if (isValid(query?.grupo)) {
-      filtro = filtro + ` AND grupo LIKE '%${query.grupo}%'`;
-      filtroTot = filtroTot + ` AND g.nome LIKE '%${query.grupo}%'`;
-    }
-    if (isValid(query?.permissoes)) {
-      const position = query.permissoes.search("TODAS"); // se tiver essa permissão anula Filtro
-      if (position == -1) {
-        filtroTot = filtroTot + ` AND g.filial IN (${query.permissoes})`;
-      }
-    }
+    const [mes, ano] = this.competenciaMotoristas(query?.mes_avaliacao, query?.ano_avaliacao, false);
+    const { filtro, filtroTot, bindings, bindingsTot, ativo } = this.filtrosMotoristas(query, false);
+    const ativoQuery = ativo === undefined ? "" : " AND ativo = @filtroAtivo";
+    const ativoQueryAs = ativo === undefined ? "" : " AND r.ativo = @filtroAtivo";
+    const declareAtivo = ativo === undefined ? "" : "DECLARE @filtroAtivo BIT = ?;";
 
     const sqlTot = `
     select count(distinct(r.cpf)) as total from ppo_resultado r 
@@ -599,9 +685,10 @@ INNER JOIN
       ${filtroTot}
     `;
 
-    const tot = await mssqlPPO.raw(sqlTot);
+    const tot = await mssqlPPO.raw(sqlTot, bindingsTot);
 
     const sql = `
+    ${declareAtivo}
     DECLARE @tabelaRelatorio TABLE
     (
     id int,
@@ -633,8 +720,8 @@ DECLARE @CPF_MOT VARCHAR(20),
                 @Column1 NVARCHAR(MAX),
                 @Column2 NVARCHAR(MAX),
                 @ColumnKM NVARCHAR(MAX),
-                @mes NVARCHAR(2) = '${query.mes_avaliacao}',
-                @ano NVARCHAR(4) = '${query.ano_avaliacao}';
+                @mes NVARCHAR(2) = ?,
+                @ano NVARCHAR(4) = ?;
 
 DECLARE PPO_Cursor CURSOR FOR
       SELECT DISTINCT (r.cpf) FROM ppo_resultado r 
@@ -643,8 +730,8 @@ DECLARE PPO_Cursor CURSOR FOR
         where 1=1
         ${filtroTot}
         ORDER BY r.cpf ASC
-        OFFSET ${(realPage - 1) * pageSize} ROWS
-        FETCH NEXT  ${pageSize} ROWS ONLY
+        OFFSET ? ROWS
+        FETCH NEXT  ? ROWS ONLY
         
 
 
@@ -831,7 +918,10 @@ WHERE 1=1
 ${filtro}
     `;
 
-    const results = await mssqlPPO.raw(sql);
+    const results = await mssqlPPO.raw(sql, [
+      ...(ativo === undefined ? [] : [ativo]), mes, ano,
+      ...bindingsTot, offset, pageSize, ...bindings
+    ]);
     const totalRegisters = Number(tot[0]["total"]) || 0;
 
     return {
@@ -846,44 +936,17 @@ ${filtro}
     query: Record<string, any>,
     pageSize = 5
   ): Promise<any | undefined> {
-    let filtro = "";
-    let ativoQuery = "";
-    let ativoQueryAs = "";
-
-    if (isValid(query?.cpf)) {
-      filtro = filtro + ` AND cpf LIKE '%${query.cpf}%'`;
+    if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 1200000) {
+      throw new AppError("Limite Excel de motoristas invalido", 400);
     }
-    if (isValid(query?.matricula)) {
-      filtro = filtro + ` AND matricula LIKE '%${query.matricula}%'`;
-    }
-    if (isValid(query?.nome_motorista)) {
-      filtro = filtro + ` AND nome_motorista LIKE '%${query.nome_motorista}%'`;
-    }
-    if (isValid(query?.mes_avaliacao)) {
-      filtro = filtro + ` AND mes_avaliacao LIKE '%${query.mes_avaliacao}%'`;
-    }
-    if (isValid(query?.ano_avaliacao)) {
-      filtro = filtro + ` AND ano_avaliacao LIKE '%${query.ano_avaliacao}%'`;
-    }
-    if (isValid(query?.ppo_cancelado)) {
-      filtro = filtro + ` AND ppo_cancelado LIKE '%${query.ppo_cancelado}%'`;
-    }
-    if (isValid(query?.ativo)) {
-      filtro = filtro + ` AND ativo = '${query.ativo}'`;
-      ativoQuery = ` AND ativo = '${query.ativo}'`;
-      ativoQueryAs = ` AND r.ativo = '${query.ativo}'`;
-    }
-    if (isValid(query?.tipo)) {
-      filtro = filtro + ` AND tipo = '${query.tipo}'`;
-    }
-    if (isValid(query?.permissoes)) {
-      const position = query.permissoes.search("TODAS"); // se tiver essa permissão anula Filtro
-      if (position == -1) {
-        filtro = filtro + ` AND filial IN (${query.permissoes})`;
-      }
-    }
+    const [mes, ano] = this.competenciaMotoristas(query?.date_execel_inicio, query?.date_execel_fim, true);
+    const { filtro, bindings, ativo } = this.filtrosMotoristas(query, true);
+    const ativoQuery = ativo === undefined ? "" : " AND ativo = @filtroAtivo";
+    const ativoQueryAs = ativo === undefined ? "" : " AND r.ativo = @filtroAtivo";
+    const declareAtivo = ativo === undefined ? "" : "DECLARE @filtroAtivo BIT = ?;";
 
     const sql = `
+    ${declareAtivo}
     DECLARE @tabelaRelatorio TABLE
     (
     id int,
@@ -916,8 +979,8 @@ DECLARE @CPF_MOT VARCHAR(20),
                 @Column1 NVARCHAR(MAX),
                 @Column2 NVARCHAR(MAX),
                 @ColumnKM NVARCHAR(MAX),
-                @mes NVARCHAR(2) = '${query.date_execel_inicio}',
-                @ano NVARCHAR(4) = '${query.date_execel_fim}';
+                @mes NVARCHAR(2) = ?,
+                @ano NVARCHAR(4) = ?;
 
 DECLARE PPO_Cursor CURSOR FOR
     SELECT DISTINCT cpf
@@ -1130,56 +1193,94 @@ WHERE 1=1
 ${filtro}
 ORDER BY id ASC
 OFFSET 0 ROWS
-FETCH NEXT  ${pageSize} ROWS ONLY
+FETCH NEXT  ? ROWS ONLY
     `;
 
-    const rows = await mssqlPPO.raw(sql);
+    const rows = await mssqlPPO.raw(sql, [
+      ...(ativo === undefined ? [] : [ativo]), mes, ano, ...bindings, pageSize
+    ]);
     return {
       results: rows,
     };
+  }
+
+  private filtrosDocumentos(query: Record<string, any>, excel: boolean): {
+    filtro: string; bindings: string[];
+  } {
+    let filtro = "";
+    const bindings: string[] = [];
+    const like = (column: string, value: any) => {
+      if (!isValid(value)) return;
+      if (typeof value !== "string" &&
+          (typeof value !== "number" || !Number.isFinite(value))) {
+        throw new AppError("Filtro de documento invalido", 400);
+      }
+      filtro += ` AND ${column} LIKE ?`;
+      bindings.push(`%${value}%`);
+    };
+    const status = (column: string, value: any) => {
+      if (!isValid(value)) return;
+      if (value === "IS NULL") filtro += ` AND ${column} IS NULL`;
+      else if (value === "IS NOT NULL") filtro += ` AND ${column} IS NOT NULL`;
+      else throw new AppError("Filtro de status de documento invalido", 400);
+    };
+    if (isValid(query?.cpf)) {
+      if (typeof query.cpf !== "string") throw new AppError("Filtro CPF invalido", 400);
+      like("ass.cpf", query.cpf.replace(".", "").replace(".", "").replace("-", ""));
+    }
+    status("viewed", query?.viewed);
+    status("signed", query?.signed);
+    if (excel) {
+      // O modal envia mes e ano nos dois campos legados, nao datas completas.
+      const mes = query?.date_execel_inicio;
+      const ano = query?.date_execel_fim;
+      if ((typeof mes !== "string" && typeof mes !== "number") ||
+          (typeof ano !== "string" && typeof ano !== "number") ||
+          !/^(0?[1-9]|1[0-2])$/.test(String(mes)) ||
+          !/^[0-9]{4}$/.test(String(ano)) || Number(ano) < 1) {
+        throw new AppError("Mes e ano da exportacao invalidos ou ausentes", 400);
+      }
+      const mesSemZero = String(Number(mes));
+      const mesComZero = mesSemZero.length === 1 ? "0" + mesSemZero : mesSemZero;
+      filtro += " AND mes IN (?,?) AND ano = ?";
+      bindings.push(mesSemZero, mesComZero, String(ano));
+    } else {
+      like("mes", query?.mes);
+      like("ano", query?.ano);
+    }
+    status("rejected", query?.rejected);
+    // Mesmo contrato legado da listagem de demonstrativos. Nao e autorizacao.
+    const raw = query?.permissoes;
+    if (typeof raw !== "string" || raw.length > 65536 ||
+        !/^\s*'(?:[^'\r\n]|'')+'\s*(?:,\s*'(?:[^'\r\n]|'')+'\s*)*$/.test(raw)) {
+      throw new AppError("Lista de filiais invalida ou ausente", 400);
+    }
+    const filiais: string[] = [];
+    const pattern = /'((?:[^'\r\n]|'')+)'/g;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(raw)) !== null) {
+      const filial = match[1].replace(/''/g, "'");
+      if (!filial.trim() || filial.length > 255) throw new AppError("Filial invalida", 400);
+      if (!filiais.includes(filial)) filiais.push(filial);
+    }
+    if (!filiais.length || filiais.length > 1000) throw new AppError("Lista de filiais invalida", 400);
+    if (!filiais.includes("TODAS")) {
+      filtro += ` AND m.filial IN (${filiais.map(() => "?").join(",")})`;
+      bindings.push(...filiais);
+    }
+    like("m.filial", query?.filial);
+    like("m.motorista", query?.nome);
+    return { filtro, bindings };
   }
 
   async relatorioDocumentosExcel(
     query: Record<string, any>,
     pageSize = 5
   ): Promise<any | undefined> {
-    let filtro = "";
-
-    if (isValid(query?.cpf)) {
-      filtro =
-        filtro +
-        ` AND ass.cpf LIKE '%${query.cpf
-          .replace(".", "")
-          .replace(".", "")
-          .replace("-", "")}%'`;
+    if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 1200000) {
+      throw new AppError("Limite de documentos invalido", 400);
     }
-    if (isValid(query?.viewed)) {
-      filtro = filtro + ` AND viewed ${query.viewed}`;
-    }
-    if (isValid(query?.signed)) {
-      filtro = filtro + ` AND signed ${query.signed}`;
-    }
-    if (isValid(query?.mes)) {
-      filtro = filtro + ` AND mes LIKE '%${query.date_execel_inicio}%'`;
-    }
-    if (isValid(query?.ano)) {
-      filtro = filtro + ` AND ano LIKE '%${query.date_execel_fim}%'`;
-    }
-    if (isValid(query?.rejected)) {
-      filtro = filtro + ` AND rejected ${query.rejected}`;
-    }
-    if (isValid(query?.permissoes)) {
-      const position = query.permissoes.search("TODAS"); // se tiver essa permissão anula Filtro
-      if (position == -1) {
-        filtro = filtro + ` AND m.filial IN (${query.permissoes})`;
-      }
-    }
-    if (isValid(query?.filial)) {
-      filtro = filtro + ` AND m.filial LIKE '%${query.filial}%'`;
-    }
-    if (isValid(query?.nome)) {
-      filtro = filtro + ` AND m.motorista LIKE '%${query.nome}%'`;
-    }
+    const { filtro, bindings } = this.filtrosDocumentos(query, true);
 
     const results = mssqlPPO.raw(`
     SELECT
@@ -1219,8 +1320,8 @@ FETCH NEXT  ${pageSize} ROWS ONLY
     ${filtro}
     ORDER BY id ASC
     OFFSET 0 ROWS
-    FETCH NEXT  ${pageSize} ROWS ONLY
-    `);
+    FETCH NEXT  ? ROWS ONLY
+    `, [...bindings, pageSize]);
 
     const rows = await results;
     return {
@@ -1235,43 +1336,13 @@ FETCH NEXT  ${pageSize} ROWS ONLY
   ): Promise<any | undefined> {
     const realPage = isNaN(Number(page)) || Number(page) < 1 ? 1 : Number(page);
 
-    let filtro = "";
-
-    if (isValid(query?.cpf)) {
-      filtro =
-        filtro +
-        ` AND ass.cpf LIKE '%${query.cpf
-          .replace(".", "")
-          .replace(".", "")
-          .replace("-", "")}%'`;
+    const offset = (realPage - 1) * pageSize;
+    if (!Number.isSafeInteger(realPage) || !Number.isSafeInteger(pageSize) ||
+        pageSize < 1 || pageSize > 1000 || !Number.isSafeInteger(offset) ||
+        offset < 0 || offset > 2147483647) {
+      throw new AppError("Paginacao de documentos invalida", 400);
     }
-    if (isValid(query?.viewed)) {
-      filtro = filtro + ` AND viewed ${query.viewed}`;
-    }
-    if (isValid(query?.signed)) {
-      filtro = filtro + ` AND signed ${query.signed}`;
-    }
-    if (isValid(query?.mes)) {
-      filtro = filtro + ` AND mes LIKE '%${query.mes}%'`;
-    }
-    if (isValid(query?.ano)) {
-      filtro = filtro + ` AND ano LIKE '%${query.ano}%'`;
-    }
-    if (isValid(query?.rejected)) {
-      filtro = filtro + ` AND rejected ${query.rejected}`;
-    }
-    if (isValid(query?.permissoes)) {
-      const position = query.permissoes.search("TODAS"); // se tiver essa permissão anula Filtro
-      if (position == -1) {
-        filtro = filtro + ` AND m.filial IN (${query.permissoes})`;
-      }
-    }
-    if (isValid(query?.filial)) {
-      filtro = filtro + ` AND m.filial LIKE '%${query.filial}%'`;
-    }
-    if (isValid(query?.nome)) {
-      filtro = filtro + ` AND m.motorista LIKE '%${query.nome}%'`;
-    }
+    const { filtro, bindings } = this.filtrosDocumentos(query, false);
 
     const total = await mssqlPPO.raw(
       `SELECT COUNT(0) as total FROM ASSINADOR_DIGITAL.DBO.controle ass
@@ -1285,7 +1356,7 @@ FETCH NEXT  ${pageSize} ROWS ONLY
         SUBSTRING(ass.cpf, 10, 2))
        WHERE 1=1
        ${filtro}
-      `
+      `, bindings
     );
 
     const sql = `
@@ -1325,10 +1396,10 @@ FETCH NEXT  ${pageSize} ROWS ONLY
     WHERE 1=1
     ${filtro}
     ORDER BY id ASC
-    OFFSET ${(realPage - 1) * pageSize} ROWS
-    FETCH NEXT  ${pageSize} ROWS ONLY
+    OFFSET ? ROWS
+    FETCH NEXT  ? ROWS ONLY
     `;
-    const results = await mssqlPPO.raw(sql);
+    const results = await mssqlPPO.raw(sql, [...bindings, offset, pageSize]);
     const totalRegisters = Number(total[0]["total"]) || 0;
 
     return {
@@ -1340,17 +1411,33 @@ FETCH NEXT  ${pageSize} ROWS ONLY
   }
 
   async motorista_by_grupo(cpf: string, permissoes: string): Promise<any> {
-    const positionT = permissoes.search("TODAS");
-    const positionH = permissoes.search("HISTORICO");
-    if (positionT == -1 || positionH == -1) {
-      const sql = `SELECT * FROM dbo.VW_DADO_MOTORISTA_PPO
-      WHERE RA_CIC = '${cpf}'
-      AND M0_FILIAL IN (${permissoes})
-      `;
-
-      return mssqlPPOView.raw(sql);
-    } else {
-      return [{}];
+    if (typeof cpf !== "string" ||
+        !/^(?:[0-9]{11}|[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2})$/.test(cpf)) {
+      throw new AppError("CPF invalido", 400);
     }
+    // Compatibilidade com o formato legado; a lista do cliente nao e autorizacao.
+    if (typeof permissoes !== "string" || permissoes.length > 65536 ||
+        !/^\s*'(?:[^'\r\n]|'')+'\s*(?:,\s*'(?:[^'\r\n]|'')+'\s*)*$/.test(permissoes)) {
+      throw new AppError("Lista de filiais invalida ou ausente", 400);
+    }
+    const filiais: string[] = [];
+    const pattern = /'((?:[^'\r\n]|'')+)'/g;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(permissoes)) !== null) {
+      const filial = match[1].replace(/''/g, "'");
+      if (!filial.trim() || filial.length > 255) throw new AppError("Filial invalida", 400);
+      if (!filiais.includes(filial)) filiais.push(filial);
+    }
+    if (!filiais.length || filiais.length > 1000) {
+      throw new AppError("Lista de filiais invalida", 400);
+    }
+    // Preserva o retorno especial legado somente para os dois marcadores exatos.
+    // Nao usar este retorno como prova de permissao no servidor.
+    if (filiais.includes("TODAS") && filiais.includes("HISTORICO")) return [{}];
+    const sql = `SELECT * FROM dbo.VW_DADO_MOTORISTA_PPO
+      WHERE RA_CIC = ?
+      AND M0_FILIAL IN (${filiais.map(() => "?").join(",")})
+      `;
+    return mssqlPPOView.raw(sql, [cpf, ...filiais]);
   }
 }

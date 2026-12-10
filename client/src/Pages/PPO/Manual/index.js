@@ -109,10 +109,12 @@ const PpoManualStepper = () => {
 		validationSchema: MotoristaSchema,
 		onSubmit: async (values) => {
 			const { mes, ano } = getMonthAndYearFromSelectedOption(periodSelected);
-			values.mes = mes;
-			values.ano = ano;
-			const payload = values;
-			payload.valores = normalizarValores(payload.valores);
+			const payload = {
+				...values,
+				mes,
+				ano,
+				valores: normalizarValores(values.valores),
+			};
 
 			setLoading(true);
 			const ppoCalculed = await existPpoCalculed();
@@ -133,8 +135,10 @@ const PpoManualStepper = () => {
 				Swal2.fire({
 					icon: "error",
 					title: "Oops...",
-					text: `Erro ao criar PPO Manual!`,
+					text: error.response?.data?.message || "Erro ao criar PPO Manual!",
 				});
+				setLoading(false);
+				return; // preserva os dados informados se o backend bloquear o cadastro
 			}
 			setLoading(false);
 			handleReset();

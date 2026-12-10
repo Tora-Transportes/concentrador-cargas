@@ -84,17 +84,23 @@ export class PPOEventosAprovacaoRepository
   async detalhes(
     query: Record<string, any>
   ): Promise<Promise<any> | undefined> {
-    let filtro = "";
+    const inicio = query?.id_pacote_ini;
+    const fim = query?.id_pacote_fim;
 
-    if (isValid(query?.id_pacote_ini) && isValid(query?.id_pacote_fim)) {
-      filtro =
-        filtro +
-        ` AND id_pacote IN ('${query.id_pacote_ini}','${query.id_pacote_fim}')`;
-    } else {
+    if (!isValid(inicio) || !isValid(fim)) {
       throw new AppError(
         "parametro id_pacote_ini e id_pacote_fim ausentes ",
         400
       );
+    }
+
+    const pacoteValido = (value: unknown): boolean =>
+      (typeof value === "string" && value.trim().length > 0 &&
+        isValid(value.trim())) ||
+      (typeof value === "number" && Number.isSafeInteger(value));
+
+    if (!pacoteValido(inicio) || !pacoteValido(fim)) {
+      throw new AppError("Identificador de pacote invalido", 400);
     }
 
     const sql = `    
@@ -103,9 +109,9 @@ export class PPOEventosAprovacaoRepository
     ,ponto_ref,lat,long
     FROM PPO.dbo.ppo_sascar_eventos
     WHERE 1=1    
-    ${filtro}
+    AND id_pacote IN (?,?)
     ORDER BY data_pacote ASC
     `;
-    return await mssqlPPO.raw(sql);
+    return await mssqlPPO.raw(sql, [String(inicio), String(fim)]);
   }
 }

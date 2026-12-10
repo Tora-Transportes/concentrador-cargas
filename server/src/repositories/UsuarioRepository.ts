@@ -2,10 +2,16 @@ import database from "../database";
 import { mssqlPPO } from "../database";
 import { Knex } from "knex";
 import IUsuario from "../models/IUsuario";
+import AppError from "../models/AppError";
 import { ISavePermission } from "../domain/UseCaseUsuario";
 import GMPermissoesController from "../controllers/GestaoMultas/Permissoes/GMPermissoesController";
 export class UsuarioRepository {
   async search(filter: Record<string, any>, more: boolean, page = 1) {
+    if (!filter || typeof filter !== "object" || Array.isArray(filter) ||
+        Object.keys(filter).some(k => ["query", "oid", "nome", "email"].indexOf(k) < 0 ||
+          typeof filter[k] !== "string")) {
+      throw new AppError("Filtro de usuario invalido", 400);
+    }
     const results = database("con_usuarios").select("*");
 
     const funcToFilter = (qb: Knex.QueryBuilder) => {
@@ -31,7 +37,7 @@ export class UsuarioRepository {
       .orderBy("nome");
 
     const outputUsers: Record<string, any> = [];
-    const formattedUsersAndPermissions: Record<string, number> = {};
+    const formattedUsersAndPermissions: Record<string, number> = Object.create(null);
 
     for (const i of usersAndPermissions) {
       const { oid, nome, email, permissao } = i;
@@ -44,12 +50,12 @@ export class UsuarioRepository {
         SELECT G.id,G.nome,G.filial FROM ppo_visualizacao_usuarios_grupos VUG
           INNER JOIN ppo_visualizacao_usuarios VU ON VU.id = VUG.id_ppo_visualizacao_usuario
           INNER JOIN ppo_grupos G ON G.id = VUG.id_ppo_grupos
-        WHERE VU.oid = '${oid}'
-        `);
+        WHERE VU.oid = ?
+        `, [oid]);
           const permissao_aprovacao_ppo_eventos =
             await mssqlPPO.raw(`SELECT oid,nome,email,permissao 
         FROM [dbo].[ppo_sascar_eventos_usuarios_permissoes]
-        WHERE oid = '${oid}'`);
+        WHERE oid = ?`, [oid]);
 
           outputUsers.push({
             oid,
@@ -103,26 +109,54 @@ export class UsuarioRepository {
     return { results: rows };
   }
 
-  async update(oid: string, usuario: IUsuario) {
-    const { nome, email, permissoes } = usuario;
-    await database("con_usuarios")
-      .update({
-        oid: usuario.oid,
-        nome,
-        email,
-      })
-      .where("oid", oid);
+  // Reserved until authenticated administrative provisioning is implemented.
+  private permissaoReservada(value: string): boolean {
+    return [
+      "PPO_GRUPO_ALTERAR_STATUS",
+      "PPO_GRUPO_HISTORICO_STATUS",
+      "PPO_GRUPO_RELATORIO_AUDITORIA",
+    ].indexOf(value.trim().toUpperCase()) >= 0;
+  }
 
-    await database("con_usuarios_permissoes").delete().where("fk_usuario", oid);
-    if (permissoes.length > 0) {
-      await database("con_usuarios_permissoes").insert(
-        permissoes.map((i) => ({
-          fk_usuario: oid,
-          permissao: i,
-        }))
-      );
+  private validarPermissoes(values: string[]): void {
+    if (!Array.isArray(values) || values.some(v =>
+        typeof v !== "string" || !v.trim() || /[\u0000-\u001f\u007f]/.test(v))) {
+      throw new AppError("Lista de permissoes invalida", 400);
     }
-    return { oid, nome, email, permissoes };
+    if (values.some(v => this.permissaoReservada(v))) {
+      throw new AppError("Permissoes administrativas PPO reservadas", 403);
+    }
+  }
+
+  async update(oid: string, usuario: IUsuario) {
+    if (typeof oid !== "string" || !oid.trim() || !usuario || usuario.oid !== oid) {
+      throw new AppError("Identificador de usuario invalido", 400);
+    }
+    const { nome, email, permissoes } = usuario;
+    this.validarPermissoes(permissoes);
+    return database.transaction(async trx => {
+      // Oracle row lock: serialize individual replacements for this user.
+      const users = await trx("con_usuarios").where("oid", oid).forUpdate().select("oid");
+      if (!Array.isArray(users) || users.length !== 1 || users[0].oid !== oid) {
+        throw new AppError("Usuario inexistente ou ambiguo", 409);
+      }
+      const atuais = await trx("con_usuarios_permissoes").where("fk_usuario", oid).select("permissao");
+      if (!Array.isArray(atuais) || atuais.some(p => !p || typeof p.permissao !== "string")) {
+        throw new AppError("Retorno de permissoes inesperado", 500);
+      }
+      // Fail closed even when a legacy request omits an existing reserved grant.
+      if (atuais.some(p => this.permissaoReservada(p.permissao))) {
+        throw new AppError("Edicao convencional de usuario com permissao reservada bloqueada", 403);
+      }
+      await trx("con_usuarios").update({ nome, email }).where("oid", oid);
+      await trx("con_usuarios_permissoes").delete().where("fk_usuario", oid);
+      if (permissoes.length > 0) {
+        await trx("con_usuarios_permissoes").insert(
+          permissoes.map(i => ({ fk_usuario: oid, permissao: i }))
+        );
+      }
+      return { oid, nome, email, permissoes };
+    });
   }
 
   async index(oid: string) {
@@ -153,16 +187,43 @@ export class UsuarioRepository {
     return usuario;
   }
 
-  async getAllFkUsuario() {
-    return await database("con_usuarios").select(["oid"]).distinct();
-  }
-
-  async deleteAllPermissions(permissoes: string[]) {
-    return await database("con_usuarios_permissoes")
-      .delete()
-      .whereIn("permissao", permissoes);
-  }
-  async insertAllPermissions(permissoes: ISavePermission[]) {
-    return await database("con_usuarios_permissoes").insert(permissoes);
+  // Both batch operations use the same transaction and user row lock
+  // as the individual replacement. New users are outside this snapshot.
+  async aplicarPermissoesEmLote(permissoes: string[], incluir: boolean): Promise<void> {
+    this.validarPermissoes(permissoes);
+    if (permissoes.length === 0 || typeof incluir !== "boolean") {
+      throw new AppError("Dados de permissoes invalidos", 400);
+    }
+    const lista = Array.from(new Set(permissoes));
+    await database.transaction(async trx => {
+      const users = await trx("con_usuarios").orderBy("oid", "asc").forUpdate().select("oid");
+      if (!Array.isArray(users) || users.some(u => !u ||
+          typeof u.oid !== "string" || !u.oid.trim()) ||
+          new Set(users.map(u => u.oid)).size !== users.length) {
+        throw new AppError("Retorno de usuarios inesperado", 500);
+      }
+      if (users.length === 0) return;
+      // Restrict each write to the locked user set, preserving unrelated grants.
+      const oids: string[] = users.map(u => u.oid);
+      for (let i = 0; i < oids.length; i += 500) {
+        for (let j = 0; j < lista.length; j += 500) {
+          await trx("con_usuarios_permissoes").delete()
+            .whereIn("fk_usuario", oids.slice(i, i + 500))
+            .whereIn("permissao", lista.slice(j, j + 500));
+        }
+      }
+      if (!incluir) return;
+      let lote: ISavePermission[] = [];
+      for (const fk_usuario of oids) {
+        for (const permissao of lista) {
+          lote.push({ fk_usuario, permissao });
+          if (lote.length === 100) {
+            await trx("con_usuarios_permissoes").insert(lote);
+            lote = [];
+          }
+        }
+      }
+      if (lote.length > 0) await trx("con_usuarios_permissoes").insert(lote);
+    });
   }
 }

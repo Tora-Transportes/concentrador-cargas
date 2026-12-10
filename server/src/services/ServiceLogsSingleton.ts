@@ -26,9 +26,9 @@ class ServiceLogsSingleton {
 
     const timestamp = DateUtils.getCurrentDate().getTime();
     if (!statusCsn) {
-      await database("con_logs").insert({ ...message, timestamp, oid });
+      await database("con_logs").insert({ token: "[REDACTED]", url: message.url, corpo: message.corpo, metodo: message.metodo, timestamp, oid });
     } else {
-      await database("con_logs_csn").insert({ ...message, timestamp, oid });
+      await database("con_logs_csn").insert({ token: "[REDACTED]", url: message.url, corpo: message.corpo, metodo: message.metodo, timestamp, oid });
     }
   }
 }
