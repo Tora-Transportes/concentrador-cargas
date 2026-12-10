@@ -40,7 +40,7 @@ import LinkRelatoriosApp from "../Pages/Components/MenuSuperior/LinkRelatoriosAp
 import RelatoriosAppMain from "../Pages/Relatorios/TotalizadoresApp";
 import MainPopUp from "../Pages/Avisos/popUp";
 import Estatisticas from "../Pages/PPO/Estatisticas";
-import Grupos from "../Pages/PPO/Grupos";
+import GruposAdministrativos from "../Pages/PPO/Grupos/GruposAdministrativos";
 import Parametros from "../Pages/PPO/Parametros";
 import GruposParametros from "../Pages/PPO/GruposParametros";
 import RelatorioMotoristas from "../Pages/PPO/RelatorioMotoristas";
@@ -138,7 +138,7 @@ export default function AllRoutes() {
 				/>
 				<Routes path="/ppo/manual" exact component={PpoManual} />
 				<Routes path="/ppo/estatisticas" exact component={Estatisticas} />
-				<Routes path="/ppo/grupos" exact component={Grupos} />
+				<Routes path="/ppo/grupos" exact component={GruposAdministrativos} />
 				<Routes
 					path="/ppo/grupos/:id/parametros"
 					exact

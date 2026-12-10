@@ -51,6 +51,9 @@ import PPOMotoristasGruposController from "./controllers/PPO/PPOMotoristasGrupos
 import PPORastreamentoController from "./controllers/PPO/PPORastreamentoController";
 import PPAController from "./controllers/PPA/PPAController";
 
+import { comporRotasAdministrativasPPO } from "./controllers/PPO/PPOAdministracaoConfiguracao";
+import usuariosPPO from "./database";
+
 const routes = Router();
 
 routes.post(
@@ -87,6 +90,8 @@ routes.delete("/credenciais/:portal/:user", CredenciaisController.delete);
 routes.post("/portal/cargas", CargaController.createByImport);
 
 routes.use("/static/", express.static(path.resolve(__dirname, "..", "static")));
+// E23-B9: reserva o namespace antes de TokenMiddleware. HML opt-in.
+routes.use("/ppo/admin", comporRotasAdministrativasPPO(usuariosPPO));
 routes.use(TokenMiddleware);
 //routes.use(LogMiddleware);
 routes.use(ConvertFieldsToDate);

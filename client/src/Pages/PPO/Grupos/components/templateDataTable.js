@@ -1,6 +1,5 @@
 import React from "react";
 import { BsPencilSquare, BsPersonVcardFill } from "react-icons/bs";
-import { IoIosCloseCircleOutline } from "react-icons/io";
 import { Button, Form, InputGroup, FormControl, Modal } from "react-bootstrap";
 import { MdAddCircleOutline } from "react-icons/md";
 import { IoMdOptions } from "react-icons/io";
@@ -133,13 +132,74 @@ export const renderHeader = (
 	);
 };
 
+// Unknown state must never be interpreted as inactive or version zero.
+export function statusGrupo(row) {
+	if (!row) return null;
+	if (row.ativo === true || row.ativo === 1) return 1;
+	if (row.ativo === false || row.ativo === 0) return 0;
+	return null;
+}
+
+export function versaoGrupoValida(v) {
+	return (
+		typeof v === "string" &&
+		v.trim() === v &&
+		/^(0|[1-9][0-9]{0,18})$/.test(v) &&
+		(v.length < 19 || v <= "9223372036854775807")
+	);
+}
+
+export function grupoStatusValido(row) {
+	return (
+		!!row &&
+		Number.isInteger(row.id) &&
+		row.id > 0 &&
+		row.id <= 2147483647 &&
+		statusGrupo(row) !== null &&
+		versaoGrupoValida(row.status_versao)
+	);
+}
+
+export function montarSolicitacaoStatus(row, motivo) {
+	if (
+		!grupoStatusValido(row) ||
+		typeof motivo !== "string" ||
+		!motivo.trim() ||
+		motivo.trim().length > 500 ||
+		motivo.indexOf("\u0000") !== -1
+	)
+		return null;
+	const atual = statusGrupo(row);
+	return {
+		grupoId: row.id,
+		statusEsperado: atual,
+		versaoEsperada: row.status_versao,
+		novoStatus: atual === 1 ? 0 : 1,
+		motivo: motivo.trim(),
+	};
+}
+
+export const statusBodyTemplate = (row) => {
+	const status = statusGrupo(row);
+	return (
+		<span
+			style={{
+				color: status === 1 ? "#00652e" : status === 0 ? "#a12626" : "#666",
+			}}
+		>
+			{status === 1 ? "Ativo" : status === 0 ? "Inativo" : "Indisponível"}
+		</span>
+	);
+};
+
 export const opcoesTemplate = (
 	rowData,
 	swal,
 	handleEditGrupo,
-	handleDelete,
+	handleStatus,
 	handleRedirect,
-	handleRedirectDrivers
+	handleRedirectDrivers,
+	abrirHistorico
 ) => {
 	return (
 		<div className="opcoes-table">
@@ -164,14 +224,41 @@ export const opcoesTemplate = (
 				Editar
 			</Button>
 			<Button
-				variant="outline-danger"
+				variant={
+					statusGrupo(rowData) === 1 ? "outline-danger" : "outline-success"
+				}
+				disabled={!grupoStatusValido(rowData)}
 				onClick={(e) => {
 					e.preventDefault();
-					handleDelete(rowData.nome, rowData.id);
+					if (grupoStatusValido(rowData)) handleStatus(rowData);
 				}}
 			>
-				<IoIosCloseCircleOutline className="icon-des" />
-				Deletar
+				{statusGrupo(rowData) === 1
+					? "Desativar"
+					: statusGrupo(rowData) === 0
+					? "Ativar"
+					: "Status"}{" "}
+				(prévia)
+			</Button>
+			<Button
+				variant="outline-secondary"
+				disabled={
+					!Number.isInteger(rowData.id) ||
+					rowData.id <= 0 ||
+					rowData.id > 2147483647
+				}
+				title="Prévia do histórico auditado"
+				onClick={(e) => {
+					e.preventDefault();
+					if (
+						Number.isInteger(rowData.id) &&
+						rowData.id > 0 &&
+						rowData.id <= 2147483647
+					)
+						abrirHistorico(rowData);
+				}}
+			>
+				Histórico
 			</Button>
 			<Button
 				variant="outline-primary"

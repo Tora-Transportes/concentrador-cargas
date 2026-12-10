@@ -28,7 +28,8 @@
     "utf8": "^3.0.0",
     "winston": "^3.8.2",
     "xlsx": "^0.17.4",
-    "yup": "^0.32.11"
+    "yup": "^0.32.11",
+    "jsonwebtoken": "9.0.3"
   },
   "devDependencies": {
     "@types/chai": "^4.3.0",
